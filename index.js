@@ -12,19 +12,44 @@ app.use(express.json());
 const PORT = process.env.PORT || 3000;
 
 const TOKEN = process.env.TELEGRAM_BOT_TOKEN;
-const groq = new Groq({ apiKey: process.env.GROQ_API_KEY });
+const groq = new Groq({
+  apiKey: process.env.GROQ_API_KEY,
+  timeout: 60000,
+  maxRetries: 3
+});
 const history = new Map();
 
-// ===== Telegram API via fetch only =====
-async function tg(method, body) {
-  const res = await fetch(`https://api.telegram.org/bot${TOKEN}/${method}`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-  });
-  const data = await res.json();
-  if (!data.ok) console.log('Telegram API error:', method, data);
-  return data;
+// ===== Telegram API via fetch only - WITH TIMEOUT + RETRY =====
+async function fetchWithTimeout(url, options = {}, timeoutMs = 15000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { ...options, signal: controller.signal });
+    return res;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function tg(method, body, tries = 3) {
+  let lastErr;
+  for (let i = 1; i <= tries; i++) {
+    try {
+      const res = await fetchWithTimeout(`https://api.telegram.org/bot${TOKEN}/${method}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      }, 15000);
+      const data = await res.json();
+      if (!data.ok) console.log('Telegram API error:', method, data);
+      return data;
+    } catch (e) {
+      lastErr = e;
+      console.log(`tg ${method} try ${i} failed:`, e.message, e.cause?.code || '');
+      if (i < tries) await new Promise(r => setTimeout(r, 2000 * i));
+    }
+  }
+  throw lastErr;
 }
 
 async function sendMessage(chatId, text) {
@@ -43,13 +68,13 @@ async function fetchWithRetry(url, tries = 3) {
   let lastErr;
   for (let i = 1; i <= tries; i++) {
     try {
-      const res = await fetch(url);
+      const res = await fetchWithTimeout(url, {}, 30000);
       if (!res.ok) throw new Error('HTTP ' + res.status);
       return res;
     } catch (e) {
       lastErr = e;
-      console.log(`Fetch try ${i} failed:`, e.message);
-      await new Promise(r => setTimeout(r, 2000));
+      console.log(`Fetch try ${i} failed:`, e.message, e.cause?.code || '');
+      await new Promise(r => setTimeout(r, 2000 * i));
     }
   }
   throw lastErr;
