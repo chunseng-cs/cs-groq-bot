@@ -19,34 +19,17 @@ const history = new Map();
 process.on('unhandledRejection', (err) => console.log('Unhandled:', err));
 process.on('uncaughtException', (err) => console.log('Uncaught:', err));
 
-const resetKeyboard = {
-  reply_markup: {
-    inline_keyboard: [
-      [{ text: 'Reset /new', callback_data: 'reset' }]
-    ]
-  }
-};
-
 bot.onText(/\/start/, (msg) => {
-  bot.sendMessage(msg.chat.id, 'Hi! I am CS Groq Bot. I can chat and analyse coding.\n\nCommands:\n/new - clear memory\n/model - show model', resetKeyboard);
+  bot.sendMessage(msg.chat.id, 'Hi! I am CS Groq Bot. I can chat and analyse coding.\n\nCommands:\n/new - clear memory\n/model - show model');
 });
 
 bot.onText(/\/new/, (msg) => {
   history.delete(msg.chat.id);
-  bot.sendMessage(msg.chat.id, 'Memory cleared. New chat started.', resetKeyboard);
+  bot.sendMessage(msg.chat.id, 'Memory cleared. New chat started.');
 });
 
 bot.onText(/\/model/, (msg) => {
-  bot.sendMessage(msg.chat.id, 'Model: openai/gpt-oss-120b\nRunning on Groq', resetKeyboard);
-});
-
-// Handle Reset button press
-bot.on('callback_query', async (query) => {
-  if (query.data === 'reset') {
-    history.delete(query.message.chat.id);
-    await bot.answerCallbackQuery(query.id, { text: 'Memory cleared' });
-    await bot.sendMessage(query.message.chat.id, 'Memory cleared. New chat started. Send your small code now.', resetKeyboard);
-  }
+  bot.sendMessage(msg.chat.id, 'Model: openai/gpt-oss-120b\nRunning on Groq');
 });
 
 bot.on('message', async (msg) => {
@@ -78,15 +61,14 @@ bot.on('message', async (msg) => {
 
     // Telegram max is 4096 chars, split long code answers
     for (let i = 0; i < answer.length; i += 4000) {
-      const isLast = (i + 4000 >= answer.length);
-      await bot.sendMessage(chatId, answer.slice(i, i + 4000), isLast ? resetKeyboard : undefined);
+      await bot.sendMessage(chatId, answer.slice(i, i + 4000));
     }
 
   } catch (err) {
     console.log(err);
     // Remove the failed message so next message is not still too big
     msgs.pop();
-    bot.sendMessage(chatId, 'Groq error, try again. ' + err.message + '\n\nYour last message was removed from memory so it will not block you. Press Reset to start fresh.', resetKeyboard);
+    bot.sendMessage(chatId, 'Groq error, try again. ' + err.message + '\n\nYour last message was removed from memory. Type /new to start fresh.');
   }
 });
 
