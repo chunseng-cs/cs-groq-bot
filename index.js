@@ -16,12 +16,16 @@ const groq = new Groq({ apiKey: process.env.GROQ_API_KEY });
 const history = new Map();
 
 bot.onText(/\/start/, (msg) => {
-  bot.sendMessage(msg.chat.id, 'Hi! I am Groq AI. Just chat with me.\n\nCommands:\n/new - clear memory\n/model - change model');
+  bot.sendMessage(msg.chat.id, 'Hi! I am CS Groq Bot. I can chat and analyse coding.\n\nCommands:\n/new - clear memory\n/model - show model');
 });
 
 bot.onText(/\/new/, (msg) => {
   history.delete(msg.chat.id);
   bot.sendMessage(msg.chat.id, 'Memory cleared. New chat started.');
+});
+
+bot.onText(/\/model/, (msg) => {
+  bot.sendMessage(msg.chat.id, 'Model: openai/gpt-oss-120b\nRunning on Groq');
 });
 
 bot.on('message', async (msg) => {
@@ -41,16 +45,20 @@ bot.on('message', async (msg) => {
     const reply = await groq.chat.completions.create({
       model: 'openai/gpt-oss-120b',
       messages: [
-        { role: 'system', content: 'You are a helpful assistant in Telegram. Answer short, clear, in the same language as user.' },
+        { role: 'system', content: 'You are CS Groq Bot, a senior coding assistant powered by Groq with model openai/gpt-oss-120b. You are NOT ChatGPT, NOT GPT-4. When user sends code, analyse it: 1. What it does 2. Bugs / errors 3. How to fix, with corrected code 4. How to improve. Be precise, use code blocks. Answer in same language as user, but keep code in English.' },
         ...msgs
       ],
-      temperature: 0.7,
-      max_tokens: 1000,
+      temperature: 0.3,
+      max_tokens: 4000,
     });
 
     const answer = reply.choices[0].message.content;
     msgs.push({ role: 'assistant', content: answer });
-    bot.sendMessage(chatId, answer);
+
+    // Telegram max is 4096 chars, split long code answers
+    for (let i = 0; i < answer.length; i += 4000) {
+      await bot.sendMessage(chatId, answer.slice(i, i + 4000));
+    }
 
   } catch (err) {
     console.log(err);
