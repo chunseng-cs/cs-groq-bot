@@ -39,7 +39,7 @@ bot.on('message', async (msg) => {
 
   try {
     const reply = await groq.chat.completions.create({
-      model: 'openai/gpt-oss-20b',
+      model: 'openai/gpt-oss-120b',
       messages: [
         { role: 'system', content: 'You are a helpful assistant in Telegram. Answer short, clear, in the same language as user.' },
         ...msgs
