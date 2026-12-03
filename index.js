@@ -1,8 +1,11 @@
 const Groq = require('groq-sdk');
 const express = require('express');
-const pdfParse = require('pdf-parse');
-const mammoth = require('mammoth');
-const AdmZip = require('adm-zip');
+
+// Safe require - bot still runs for txt/csv even if one lib is missing
+let pdfParse = null, mammoth = null, AdmZip = null;
+try { pdfParse = require('pdf-parse'); } catch (e) { console.log('pdf-parse not installed, PDF disabled:', e.message); }
+try { mammoth = require('mammoth'); } catch (e) { console.log('mammoth not installed, DOCX disabled'); }
+try { AdmZip = require('adm-zip'); } catch (e) { console.log('adm-zip not installed, PPTX/XLSX disabled'); }
 
 const app = express();
 app.use(express.json());
@@ -61,7 +64,6 @@ async function getFileLink(file_id) {
 
 // ===== Extract text from any file type =====
 function extractTextFromXml(xml) {
-  // For pptx / docx xml: take all <a:t> and <w:t> text
   const matches = xml.match(/<(a:t|w:t)[^>]*>([^<]+)<\/(a:t|w:t)>/g) || [];
   return matches.map(m => m.replace(/<[^>]+>/g, '')).join(' ');
 }
@@ -70,19 +72,21 @@ async function extractFileText(fileName, buffer) {
   const lower = (fileName || '').toLowerCase();
   const ext = lower.split('.').pop();
 
-  // TXT, CSV, JSON, MD, JS, LOG, etc - plain text
+  // TXT, CSV, JSON, MD, LOG, JS, etc - plain text
   if (['txt', 'csv', 'json', 'md', 'log', 'js', 'ts', 'py', 'html', 'xml', 'mq5', 'mq4', 'mql5'].includes(ext)) {
     return buffer.toString('utf-8');
   }
 
   // PDF
   if (ext === 'pdf') {
+    if (!pdfParse) return '(PDF support not installed on server, admin needs to add pdf-parse to package.json)';
     const data = await pdfParse(buffer);
     return data.text || '(PDF has no extractable text, maybe it is scanned image)';
   }
 
   // WORD - DOCX
   if (ext === 'docx') {
+    if (!mammoth) return '(DOCX support not installed, admin needs to add mammoth)';
     try {
       const result = await mammoth.extractRawText({ buffer });
       return result.value;
@@ -93,10 +97,10 @@ async function extractFileText(fileName, buffer) {
 
   // POWERPOINT - PPTX (zip + xml)
   if (ext === 'pptx') {
+    if (!AdmZip) return '(PPTX support not installed, admin needs to add adm-zip)';
     const zip = new AdmZip(buffer);
     const entries = zip.getEntries();
     let allText = '';
-    // Sort slides in order: slide1, slide2...
     const slides = entries.filter(e => e.entryName.match(/ppt\/slides\/slide\d+\.xml/));
     slides.sort((a, b) => {
       const na = parseInt(a.entryName.match(/slide(\d+)/)[1]);
@@ -108,7 +112,6 @@ async function extractFileText(fileName, buffer) {
       const text = extractTextFromXml(xml);
       if (text.trim()) allText += `\n--- Slide ${idx + 1} ---\n${text}\n`;
     });
-    // Also try notes
     const notes = entries.filter(e => e.entryName.match(/ppt\/notesSlides\/notesSlide\d+\.xml/));
     notes.forEach(entry => {
       const xml = entry.getData().toString('utf-8');
@@ -118,8 +121,9 @@ async function extractFileText(fileName, buffer) {
     return allText || '(PPTX has no extractable text)';
   }
 
-  // WORD - DOCX fallback via zip, also DOC / XLS old format fallback
+  // WORD - DOCX fallback via zip, also DOC
   if (ext === 'docx' || ext === 'doc') {
+    if (!AdmZip) return '(DOC support not installed, admin needs to add adm-zip)';
     try {
       const zip = new AdmZip(buffer);
       const docXml = zip.getEntry('word/document.xml');
@@ -128,8 +132,9 @@ async function extractFileText(fileName, buffer) {
     return '(Could not extract DOC text, please convert to DOCX or PDF)';
   }
 
-  // EXCEL - XLSX (zip + sharedStrings + sheets)
+  // EXCEL - XLSX
   if (ext === 'xlsx') {
+    if (!AdmZip) return '(XLSX support not installed, admin needs to add adm-zip)';
     try {
       const zip = new AdmZip(buffer);
       let text = '';
@@ -256,7 +261,6 @@ async function handleUpdate(update) {
       const fileName = doc.file_name || 'file';
       console.log('Document received:', fileName, doc.mime_type, doc.file_size);
 
-      // 5MB limit for Render, increase if needed but Groq will truncate anyway
       if (doc.file_size > 5 * 1024 * 1024) {
         await sendMessage(chatId, 'File too big, max 5MB. Split it into smaller chunks and send again.');
         return;
