@@ -9,7 +9,19 @@ const PORT = process.env.PORT || 3000;
 app.get('/', (req, res) => res.send('Bot is running!'));
 app.listen(PORT, () => console.log('Server on port ' + PORT));
 
-const bot = new TelegramBot(process.env.TELEGRAM_BOT_TOKEN, { polling: true });
+const bot = new TelegramBot(process.env.TELEGRAM_BOT_TOKEN, {
+  polling: {
+    interval: 300,
+    autoStart: true,
+    params: { timeout: 10 }
+  }
+});
+
+// Don't crash on polling network error, just log and keep running
+bot.on('polling_error', (err) => {
+  console.log('Polling error (network, will retry):', err.code, err.message);
+});
+
 const groq = new Groq({ apiKey: process.env.GROQ_API_KEY });
 
 // Remember chat history per user
@@ -40,10 +52,8 @@ bot.on('photo', async (msg) => {
   try {
     const photo = msg.photo[msg.photo.length - 1];
     const fileLink = await bot.getFileLink(photo.file_id);
-    const res = await fetch(fileLink);
-    const buffer = Buffer.from(await res.arrayBuffer());
-    const base64 = buffer.toString('base64');
-    const imageUrl = `data:image/jpeg;base64,${base64}`;
+    console.log('Photo fileLink:', fileLink);
+
     const userQuestion = msg.caption || 'Analyse this MT4 chart / photo in detail.';
 
     const reply = await groq.chat.completions.create({
@@ -57,7 +67,7 @@ bot.on('photo', async (msg) => {
           role: 'user',
           content: [
             { type: 'text', text: userQuestion },
-            { type: 'image_url', image_url: { url: imageUrl } }
+            { type: 'image_url', image_url: { url: fileLink } }
           ]
         }
       ],
@@ -78,8 +88,8 @@ bot.on('photo', async (msg) => {
     }
 
   } catch (err) {
-    console.log(err);
-    bot.sendMessage(chatId, 'Photo error, try again. ' + err.message + '\n\nType /new to start fresh.');
+    console.log('PHOTO ERROR FULL:', err);
+    bot.sendMessage(chatId, 'Photo error, try again. ' + (err.message || err) + '\n\nType /new to start fresh.');
   }
 });
 
