@@ -48,15 +48,22 @@ app.post(`/bot${TOKEN}`, async (req, res) => {
 
 app.listen(PORT, async () => {
   console.log('Server on port ' + PORT);
-  // Set webhook to this Render URL
   const base = process.env.RENDER_EXTERNAL_URL || process.env.WEBHOOK_URL;
-  if (base) {
-    const url = base.replace(/\/$/, '') + `/bot${TOKEN}`;
-    console.log('Setting webhook to:', url);
-    const r = await tg('setWebhook', { url, drop_pending_updates: true });
-    console.log('setWebhook result:', JSON.stringify(r));
-  } else {
-    console.log('No RENDER_EXTERNAL_URL, webhook not set. Set WEBHOOK_URL env in Render.');
+  if (!base) {
+    console.log('No RENDER_EXTERNAL_URL, webhook not set.');
+    return;
+  }
+  const url = base.replace(/\/$/, '') + `/bot${TOKEN}`;
+  for (let i = 1; i <= 5; i++) {
+    try {
+      console.log('Setting webhook try ' + i + ' to: ' + base + '/bot...[hidden]');
+      const r = await tg('setWebhook', { url, drop_pending_updates: true });
+      console.log('setWebhook result:', JSON.stringify(r));
+      if (r.ok) break;
+    } catch (e) {
+      console.log('Webhook try ' + i + ' failed:', e.message);
+      await new Promise(r => setTimeout(r, 5000));
+    }
   }
 });
 
@@ -91,7 +98,7 @@ async function handleUpdate(update) {
     try {
       const photo = msg.photo[msg.photo.length - 1];
       const fileLink = await getFileLink(photo.file_id);
-      console.log('Photo fileLink:', fileLink);
+      console.log('Photo received, file_id:', photo.file_id);
       const userQuestion = msg.caption || 'Analyse this MT4 chart / photo in detail.';
 
       const reply = await groq.chat.completions.create({
