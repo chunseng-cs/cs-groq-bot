@@ -9,7 +9,7 @@ const TOKEN = process.env.TELEGRAM_BOT_TOKEN;
 const groq = new Groq({ apiKey: process.env.GROQ_API_KEY });
 const history = new Map();
 
-// ===== Telegram API via fetch only (no node-telegram-bot-api) =====
+// ===== Telegram API via fetch only =====
 async function tg(method, body) {
   const res = await fetch(`https://api.telegram.org/bot${TOKEN}/${method}`, {
     method: 'POST',
@@ -31,8 +31,25 @@ async function sendChatAction(chatId) {
   await tg('sendChatAction', { chat_id: chatId, action: 'typing' }).catch(() => {});
 }
 
+// Fetch with retry - Render -> Telegram is flaky
+async function fetchWithRetry(url, tries = 3) {
+  let lastErr;
+  for (let i = 1; i <= tries; i++) {
+    try {
+      const res = await fetch(url);
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      return res;
+    } catch (e) {
+      lastErr = e;
+      console.log(`Fetch try ${i} failed:`, e.message);
+      await new Promise(r => setTimeout(r, 2000));
+    }
+  }
+  throw lastErr;
+}
+
 async function getFileLink(file_id) {
-  const res = await fetch(`https://api.telegram.org/bot${TOKEN}/getFile?file_id=${file_id}`);
+  const res = await fetchWithRetry(`https://api.telegram.org/bot${TOKEN}/getFile?file_id=${file_id}`, 3);
   const data = await res.json();
   if (!data.ok) throw new Error('getFile failed: ' + JSON.stringify(data));
   return `https://api.telegram.org/file/bot${TOKEN}/${data.result.file_path}`;
@@ -76,7 +93,6 @@ async function handleUpdate(update) {
   if (!msg) return;
   const chatId = msg.chat.id;
 
-  // Commands
   if (msg.text === '/start') {
     await sendMessage(chatId, 'Hi! I am CS Groq Bot. I can chat and analyse coding.\n\nCommands:\n/new - clear memory\n/model - show model\nSend photo = MT4 chart / photo analyse');
     return;
@@ -92,13 +108,21 @@ async function handleUpdate(update) {
   }
   if (msg.text && msg.text.startsWith('/')) return;
 
-  // ===== PHOTO / MT4 CHART =====
+  // ===== PHOTO / MT4 CHART - BASE64 =====
   if (msg.photo) {
     await sendChatAction(chatId);
     try {
       const photo = msg.photo[msg.photo.length - 1];
       const fileLink = await getFileLink(photo.file_id);
-      console.log('Photo received, file_id:', photo.file_id);
+      console.log('Photo received, downloading...');
+
+      // Download on Render, send as base64 to Groq (Groq cannot fetch Telegram link)
+      const imgRes = await fetchWithRetry(fileLink, 3);
+      const buffer = Buffer.from(await imgRes.arrayBuffer());
+      console.log('Photo downloaded, size:', buffer.length, 'bytes');
+      const base64 = buffer.toString('base64');
+      const imageUrl = `data:image/jpeg;base64,${base64}`;
+
       const userQuestion = msg.caption || 'Analyse this MT4 chart / photo in detail.';
 
       const reply = await groq.chat.completions.create({
@@ -112,7 +136,7 @@ async function handleUpdate(update) {
             role: 'user',
             content: [
               { type: 'text', text: userQuestion },
-              { type: 'image_url', image_url: { url: fileLink } }
+              { type: 'image_url', image_url: { url: imageUrl } }
             ]
           }
         ],
