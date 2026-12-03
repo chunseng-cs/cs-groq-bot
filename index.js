@@ -1,105 +1,137 @@
-const TelegramBot = require('node-telegram-bot-api');
 const Groq = require('groq-sdk');
 const express = require('express');
 
 const app = express();
+app.use(express.json());
 const PORT = process.env.PORT || 3000;
 
-// Keep Render alive
-app.get('/', (req, res) => res.send('Bot is running!'));
-app.listen(PORT, () => console.log('Server on port ' + PORT));
+const TOKEN = process.env.TELEGRAM_BOT_TOKEN;
+const groq = new Groq({ apiKey: process.env.GROQ_API_KEY });
+const history = new Map();
 
-const bot = new TelegramBot(process.env.TELEGRAM_BOT_TOKEN, {
-  polling: {
-    interval: 300,
-    autoStart: true,
-    params: { timeout: 10 }
+// ===== Telegram API via fetch only (no node-telegram-bot-api) =====
+async function tg(method, body) {
+  const res = await fetch(`https://api.telegram.org/bot${TOKEN}/${method}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const data = await res.json();
+  if (!data.ok) console.log('Telegram API error:', method, data);
+  return data;
+}
+
+async function sendMessage(chatId, text) {
+  for (let i = 0; i < text.length; i += 4000) {
+    await tg('sendMessage', { chat_id: chatId, text: text.slice(i, i + 4000) });
+  }
+}
+
+async function sendChatAction(chatId) {
+  await tg('sendChatAction', { chat_id: chatId, action: 'typing' }).catch(() => {});
+}
+
+async function getFileLink(file_id) {
+  const res = await fetch(`https://api.telegram.org/bot${TOKEN}/getFile?file_id=${file_id}`);
+  const data = await res.json();
+  if (!data.ok) throw new Error('getFile failed: ' + JSON.stringify(data));
+  return `https://api.telegram.org/file/bot${TOKEN}/${data.result.file_path}`;
+}
+
+// ===== Webhook =====
+app.get('/', (req, res) => res.send('Bot is running!'));
+
+app.post(`/bot${TOKEN}`, async (req, res) => {
+  res.sendStatus(200);
+  try { await handleUpdate(req.body); } catch (e) { console.log('handleUpdate error:', e); }
+});
+
+app.listen(PORT, async () => {
+  console.log('Server on port ' + PORT);
+  // Set webhook to this Render URL
+  const base = process.env.RENDER_EXTERNAL_URL || process.env.WEBHOOK_URL;
+  if (base) {
+    const url = base.replace(/\/$/, '') + `/bot${TOKEN}`;
+    console.log('Setting webhook to:', url);
+    const r = await tg('setWebhook', { url, drop_pending_updates: true });
+    console.log('setWebhook result:', JSON.stringify(r));
+  } else {
+    console.log('No RENDER_EXTERNAL_URL, webhook not set. Set WEBHOOK_URL env in Render.');
   }
 });
 
-// Don't crash on polling network error, just log and keep running
-bot.on('polling_error', (err) => {
-  console.log('Polling error (network, will retry):', err.code, err.message);
-});
-
-const groq = new Groq({ apiKey: process.env.GROQ_API_KEY });
-
-// Remember chat history per user
-const history = new Map();
-
-// Prevent bot from dying on unhandled error
 process.on('unhandledRejection', (err) => console.log('Unhandled:', err));
 process.on('uncaughtException', (err) => console.log('Uncaught:', err));
 
-bot.onText(/\/start/, (msg) => {
-  bot.sendMessage(msg.chat.id, 'Hi! I am CS Groq Bot. I can chat and analyse coding.\n\nCommands:\n/new - clear memory\n/model - show model\nSend photo = MT4 chart / photo analyse');
-});
-
-bot.onText(/\/new/, (msg) => {
-  history.delete(msg.chat.id);
-  bot.sendMessage(msg.chat.id, 'Memory cleared. New chat started.');
-});
-
-bot.onText(/\/model/, (msg) => {
-  bot.sendMessage(msg.chat.id, 'Text/Code: openai/gpt-oss-120b\nPhoto/Chart: qwen/qwen3.8-27b\nRunning on Groq');
-});
-
-// ===== PHOTO / MT4 CHART =====
-bot.on('photo', async (msg) => {
+// ===== Handle updates =====
+async function handleUpdate(update) {
+  const msg = update.message;
+  if (!msg) return;
   const chatId = msg.chat.id;
-  bot.sendChatAction(chatId, 'typing');
 
-  try {
-    const photo = msg.photo[msg.photo.length - 1];
-    const fileLink = await bot.getFileLink(photo.file_id);
-    console.log('Photo fileLink:', fileLink);
-
-    const userQuestion = msg.caption || 'Analyse this MT4 chart / photo in detail.';
-
-    const reply = await groq.chat.completions.create({
-      model: 'qwen/qwen3.8-27b',
-      messages: [
-        {
-          role: 'system',
-          content: 'You are CS Groq Bot, expert MT4 chart analyst. When user sends MT4 chart: 1. Pair, timeframe, current price, trend (up/down/sideways) 2. Key support / resistance levels with exact price 3. Indicators you can see (MA, RSI, MACD, Bollinger, etc) and what they say 4. Candlestick pattern 5. Best trade idea: BUY/SELL/WAIT, entry, SL, TP, reason. Be precise with prices. If it is not a chart, describe what you see in photo in detail and answer user question. Answer in same language as user.'
-        },
-        {
-          role: 'user',
-          content: [
-            { type: 'text', text: userQuestion },
-            { type: 'image_url', image_url: { url: fileLink } }
-          ]
-        }
-      ],
-      temperature: 0.3,
-      max_tokens: 2000,
-    });
-
-    const answer = reply.choices[0].message.content;
-
-    if (!history.has(chatId)) history.set(chatId, []);
-    const msgs = history.get(chatId);
-    msgs.push({ role: 'user', content: '[User sent a photo/chart]: ' + userQuestion });
-    msgs.push({ role: 'assistant', content: answer });
-    if (msgs.length > 20) msgs.splice(0, msgs.length - 20);
-
-    for (let i = 0; i < answer.length; i += 4000) {
-      await bot.sendMessage(chatId, answer.slice(i, i + 4000));
-    }
-
-  } catch (err) {
-    console.log('PHOTO ERROR FULL:', err);
-    bot.sendMessage(chatId, 'Photo error, try again. ' + (err.message || err) + '\n\nType /new to start fresh.');
+  // Commands
+  if (msg.text === '/start') {
+    await sendMessage(chatId, 'Hi! I am CS Groq Bot. I can chat and analyse coding.\n\nCommands:\n/new - clear memory\n/model - show model\nSend photo = MT4 chart / photo analyse');
+    return;
   }
-});
+  if (msg.text === '/new') {
+    history.delete(chatId);
+    await sendMessage(chatId, 'Memory cleared. New chat started.');
+    return;
+  }
+  if (msg.text === '/model') {
+    await sendMessage(chatId, 'Text/Code: openai/gpt-oss-120b\nPhoto/Chart: qwen/qwen3.8-27b\nRunning on Groq');
+    return;
+  }
+  if (msg.text && msg.text.startsWith('/')) return;
 
-bot.on('message', async (msg) => {
+  // ===== PHOTO / MT4 CHART =====
+  if (msg.photo) {
+    await sendChatAction(chatId);
+    try {
+      const photo = msg.photo[msg.photo.length - 1];
+      const fileLink = await getFileLink(photo.file_id);
+      console.log('Photo fileLink:', fileLink);
+      const userQuestion = msg.caption || 'Analyse this MT4 chart / photo in detail.';
+
+      const reply = await groq.chat.completions.create({
+        model: 'qwen/qwen3.8-27b',
+        messages: [
+          {
+            role: 'system',
+            content: 'You are CS Groq Bot, expert MT4 chart analyst. When user sends MT4 chart: 1. Pair, timeframe, current price, trend (up/down/sideways) 2. Key support / resistance levels with exact price 3. Indicators you can see (MA, RSI, MACD, Bollinger, etc) and what they say 4. Candlestick pattern 5. Best trade idea: BUY/SELL/WAIT, entry, SL, TP, reason. Be precise with prices. If it is not a chart, describe what you see in photo in detail and answer user question. Answer in same language as user.'
+          },
+          {
+            role: 'user',
+            content: [
+              { type: 'text', text: userQuestion },
+              { type: 'image_url', image_url: { url: fileLink } }
+            ]
+          }
+        ],
+        temperature: 0.3,
+        max_tokens: 2000,
+      });
+
+      const answer = reply.choices[0].message.content;
+
+      if (!history.has(chatId)) history.set(chatId, []);
+      const msgs = history.get(chatId);
+      msgs.push({ role: 'user', content: '[User sent a photo/chart]: ' + userQuestion });
+      msgs.push({ role: 'assistant', content: answer });
+      if (msgs.length > 20) msgs.splice(0, msgs.length - 20);
+
+      await sendMessage(chatId, answer);
+    } catch (err) {
+      console.log('PHOTO ERROR FULL:', err);
+      await sendMessage(chatId, 'Photo error, try again. ' + (err.message || err) + '\n\nType /new to start fresh.');
+    }
+    return;
+  }
+
+  // ===== TEXT / CODE =====
   if (!msg.text) return;
-  if (msg.text.startsWith('/')) return;
-  if (msg.photo) return;
-
-  const chatId = msg.chat.id;
-  bot.sendChatAction(chatId, 'typing');
+  await sendChatAction(chatId);
 
   if (!history.has(chatId)) history.set(chatId, []);
   const msgs = history.get(chatId);
@@ -119,16 +151,12 @@ bot.on('message', async (msg) => {
 
     const answer = reply.choices[0].message.content;
     msgs.push({ role: 'assistant', content: answer });
-
-    for (let i = 0; i < answer.length; i += 4000) {
-      await bot.sendMessage(chatId, answer.slice(i, i + 4000));
-    }
-
+    await sendMessage(chatId, answer);
   } catch (err) {
     console.log(err);
     msgs.pop();
-    bot.sendMessage(chatId, 'Groq error, try again. ' + err.message + '\n\nYour last message was removed from memory. Type /new to start fresh.');
+    await sendMessage(chatId, 'Groq error, try again. ' + err.message + '\n\nYour last message was removed from memory. Type /new to start fresh.');
   }
-});
+}
 
 console.log('Bot started...');
