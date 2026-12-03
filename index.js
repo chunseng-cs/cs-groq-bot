@@ -1,5 +1,8 @@
 const Groq = require('groq-sdk');
 const express = require('express');
+const pdfParse = require('pdf-parse');
+const mammoth = require('mammoth');
+const AdmZip = require('adm-zip');
 
 const app = express();
 app.use(express.json());
@@ -22,6 +25,7 @@ async function tg(method, body) {
 }
 
 async function sendMessage(chatId, text) {
+  if (!text) text = '(empty reply)';
   for (let i = 0; i < text.length; i += 4000) {
     await tg('sendMessage', { chat_id: chatId, text: text.slice(i, i + 4000) });
   }
@@ -53,6 +57,97 @@ async function getFileLink(file_id) {
   const data = await res.json();
   if (!data.ok) throw new Error('getFile failed: ' + JSON.stringify(data));
   return `https://api.telegram.org/file/bot${TOKEN}/${data.result.file_path}`;
+}
+
+// ===== Extract text from any file type =====
+function extractTextFromXml(xml) {
+  // For pptx / docx xml: take all <a:t> and <w:t> text
+  const matches = xml.match(/<(a:t|w:t)[^>]*>([^<]+)<\/(a:t|w:t)>/g) || [];
+  return matches.map(m => m.replace(/<[^>]+>/g, '')).join(' ');
+}
+
+async function extractFileText(fileName, buffer) {
+  const lower = (fileName || '').toLowerCase();
+  const ext = lower.split('.').pop();
+
+  // TXT, CSV, JSON, MD, JS, LOG, etc - plain text
+  if (['txt', 'csv', 'json', 'md', 'log', 'js', 'ts', 'py', 'html', 'xml', 'mq5', 'mq4', 'mql5'].includes(ext)) {
+    return buffer.toString('utf-8');
+  }
+
+  // PDF
+  if (ext === 'pdf') {
+    const data = await pdfParse(buffer);
+    return data.text || '(PDF has no extractable text, maybe it is scanned image)';
+  }
+
+  // WORD - DOCX
+  if (ext === 'docx') {
+    try {
+      const result = await mammoth.extractRawText({ buffer });
+      return result.value;
+    } catch (e) {
+      console.log('mammoth failed, fallback to zip xml:', e.message);
+    }
+  }
+
+  // POWERPOINT - PPTX (zip + xml)
+  if (ext === 'pptx') {
+    const zip = new AdmZip(buffer);
+    const entries = zip.getEntries();
+    let allText = '';
+    // Sort slides in order: slide1, slide2...
+    const slides = entries.filter(e => e.entryName.match(/ppt\/slides\/slide\d+\.xml/));
+    slides.sort((a, b) => {
+      const na = parseInt(a.entryName.match(/slide(\d+)/)[1]);
+      const nb = parseInt(b.entryName.match(/slide(\d+)/)[1]);
+      return na - nb;
+    });
+    slides.forEach((entry, idx) => {
+      const xml = entry.getData().toString('utf-8');
+      const text = extractTextFromXml(xml);
+      if (text.trim()) allText += `\n--- Slide ${idx + 1} ---\n${text}\n`;
+    });
+    // Also try notes
+    const notes = entries.filter(e => e.entryName.match(/ppt\/notesSlides\/notesSlide\d+\.xml/));
+    notes.forEach(entry => {
+      const xml = entry.getData().toString('utf-8');
+      const text = extractTextFromXml(xml);
+      if (text.trim()) allText += `\n[Notes] ${text}\n`;
+    });
+    return allText || '(PPTX has no extractable text)';
+  }
+
+  // WORD - DOCX fallback via zip, also DOC / XLS old format fallback
+  if (ext === 'docx' || ext === 'doc') {
+    try {
+      const zip = new AdmZip(buffer);
+      const docXml = zip.getEntry('word/document.xml');
+      if (docXml) return extractTextFromXml(docXml.getData().toString('utf-8'));
+    } catch (e) {}
+    return '(Could not extract DOC text, please convert to DOCX or PDF)';
+  }
+
+  // EXCEL - XLSX (zip + sharedStrings + sheets)
+  if (ext === 'xlsx') {
+    try {
+      const zip = new AdmZip(buffer);
+      let text = '';
+      const shared = zip.getEntry('xl/sharedStrings.xml');
+      if (shared) text += extractTextFromXml(shared.getData().toString('utf-8')) + '\n';
+      const sheets = zip.getEntries().filter(e => e.entryName.match(/xl\/worksheets\/sheet\d+\.xml/));
+      sheets.forEach((s, idx) => {
+        text += `\n--- Sheet ${idx + 1} ---\n`;
+        text += extractTextFromXml(s.getData().toString('utf-8'));
+      });
+      return text;
+    } catch (e) {
+      return '(Could not extract XLSX)';
+    }
+  }
+
+  // Unknown: try as text
+  return buffer.toString('utf-8');
 }
 
 // ===== Webhook =====
@@ -94,7 +189,7 @@ async function handleUpdate(update) {
   const chatId = msg.chat.id;
 
   if (msg.text === '/start') {
-    await sendMessage(chatId, 'Hi! I am CS Groq Bot. I can chat and analyse coding.\n\nCommands:\n/new - clear memory\n/model - show model\nSend photo = MT4 chart / photo analyse');
+    await sendMessage(chatId, 'Hi! I am CS Groq Bot. I can chat and analyse coding.\n\nCommands:\n/new - clear memory\n/model - show model\nSend photo = MT4 chart / photo analyse\nSend file = txt, csv, pdf, docx, pptx, xlsx analyse');
     return;
   }
   if (msg.text === '/new') {
@@ -103,7 +198,7 @@ async function handleUpdate(update) {
     return;
   }
   if (msg.text === '/model') {
-    await sendMessage(chatId, 'Text/Code: openai/gpt-oss-120b\nPhoto/Chart: qwen/qwen3.8-27b\nRunning on Groq');
+    await sendMessage(chatId, 'Text/Code/File: openai/gpt-oss-120b\nPhoto/Chart: qwen/qwen3.8-27b\nRunning on Groq');
     return;
   }
   if (msg.text && msg.text.startsWith('/')) return;
@@ -115,16 +210,12 @@ async function handleUpdate(update) {
       const photo = msg.photo[msg.photo.length - 1];
       const fileLink = await getFileLink(photo.file_id);
       console.log('Photo received, downloading...');
-
-      // Download on Render, send as base64 to Groq (Groq cannot fetch Telegram link)
       const imgRes = await fetchWithRetry(fileLink, 3);
       const buffer = Buffer.from(await imgRes.arrayBuffer());
       console.log('Photo downloaded, size:', buffer.length, 'bytes');
       const base64 = buffer.toString('base64');
       const imageUrl = `data:image/jpeg;base64,${base64}`;
-
       const userQuestion = msg.caption || 'Analyse this MT4 chart / photo in detail.';
-
       const reply = await groq.chat.completions.create({
         model: 'qwen/qwen3.8-27b',
         messages: [
@@ -143,19 +234,79 @@ async function handleUpdate(update) {
         temperature: 0.3,
         max_tokens: 2000,
       });
-
       const answer = reply.choices[0].message.content;
-
       if (!history.has(chatId)) history.set(chatId, []);
       const msgs = history.get(chatId);
       msgs.push({ role: 'user', content: '[User sent a photo/chart]: ' + userQuestion });
       msgs.push({ role: 'assistant', content: answer });
       if (msgs.length > 20) msgs.splice(0, msgs.length - 20);
-
       await sendMessage(chatId, answer);
     } catch (err) {
       console.log('PHOTO ERROR FULL:', err);
       await sendMessage(chatId, 'Photo error, try again. ' + (err.message || err) + '\n\nType /new to start fresh.');
+    }
+    return;
+  }
+
+  // ===== DOCUMENT / FILE - TXT, CSV, PDF, DOCX, PPTX, XLSX =====
+  if (msg.document) {
+    await sendChatAction(chatId);
+    try {
+      const doc = msg.document;
+      const fileName = doc.file_name || 'file';
+      console.log('Document received:', fileName, doc.mime_type, doc.file_size);
+
+      // 5MB limit for Render, increase if needed but Groq will truncate anyway
+      if (doc.file_size > 5 * 1024 * 1024) {
+        await sendMessage(chatId, 'File too big, max 5MB. Split it into smaller chunks and send again.');
+        return;
+      }
+
+      const fileLink = await getFileLink(doc.file_id);
+      const fileRes = await fetchWithRetry(fileLink, 3);
+      const buffer = Buffer.from(await fileRes.arrayBuffer());
+      console.log('File downloaded, bytes:', buffer.length);
+
+      let fileText = await extractFileText(fileName, buffer);
+      fileText = (fileText || '').trim();
+      console.log('File extracted, chars:', fileText.length);
+
+      if (!fileText) {
+        await sendMessage(chatId, 'File is empty or no text found. If it is a scanned PDF / image, send it as photo instead.');
+        return;
+      }
+
+      // Groq / 8000 char fix: keep last 7000 chars (latest data for tickdata)
+      const MAX_CHARS = 7000;
+      let truncatedNote = '';
+      let contentToSend = fileText;
+      if (fileText.length > MAX_CHARS) {
+        contentToSend = fileText.slice(-MAX_CHARS);
+        truncatedNote = `\n\n[NOTE: File was ${fileText.length} chars, truncated to last ${MAX_CHARS} chars to fit limit. Early part was cut. If you need full analysis, split file into parts and send one by one.]`;
+      }
+
+      const userQuestion = msg.caption || 'Analyse this file in detail.';
+
+      const reply = await groq.chat.completions.create({
+        model: 'openai/gpt-oss-120b',
+        messages: [
+          { role: 'system', content: 'You are CS Groq Bot, a senior coding assistant powered by Groq with model openai/gpt-oss-120b. You are NOT ChatGPT, NOT GPT-4. When user sends a file: 1. What it is, file type and structure 2. Key findings / summary 3. If it is code: bugs, how to fix with corrected code 4. If it is CSV / tickdata: trend, key levels, pattern, summary stats 5. If it is PDF / DOCX / PPTX: summarise slide by slide / section by section, key points. Be precise, use code blocks for code. Answer in same language as user, but keep code in English.' },
+          { role: 'user', content: `File: ${fileName}\nQuestion: ${userQuestion}\n\n--- FILE CONTENT START ---\n${contentToSend}\n--- FILE CONTENT END ---${truncatedNote}` }
+        ],
+        temperature: 0.3,
+        max_tokens: 4000,
+      });
+
+      const answer = reply.choices[0].message.content;
+      if (!history.has(chatId)) history.set(chatId, []);
+      const msgs = history.get(chatId);
+      msgs.push({ role: 'user', content: `[User sent file ${fileName}]: ${userQuestion}` });
+      msgs.push({ role: 'assistant', content: answer });
+      if (msgs.length > 20) msgs.splice(0, msgs.length - 20);
+      await sendMessage(chatId, answer);
+    } catch (err) {
+      console.log('DOCUMENT ERROR FULL:', err);
+      await sendMessage(chatId, 'File error, try again. ' + (err.message || err) + '\n\nType /new to start fresh.');
     }
     return;
   }
@@ -179,7 +330,6 @@ async function handleUpdate(update) {
       temperature: 0.3,
       max_tokens: 4000,
     });
-
     const answer = reply.choices[0].message.content;
     msgs.push({ role: 'assistant', content: answer });
     await sendMessage(chatId, answer);
