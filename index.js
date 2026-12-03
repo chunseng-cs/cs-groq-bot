@@ -29,29 +29,14 @@ bot.onText(/\/new/, (msg) => {
 });
 
 bot.onText(/\/model/, (msg) => {
-  bot.sendMessage(msg.chat.id, 'Text/Code: openai/gpt-oss-120b\nPhoto/Chart: meta-llama/llama-4-scout-17b-16e-instruct\nRunning on Groq');
+  bot.sendMessage(msg.chat.id, 'Text/Code: openai/gpt-oss-120b\nPhoto/Chart: meta-llama/llama-4-maverick-17b-128e-instruct (auto fallback to Scout / Qwen VL)\nRunning on Groq');
 });
 
 // ===== PHOTO / MT4 CHART =====
-bot.on('photo', async (msg) => {
-  const chatId = msg.chat.id;
-  bot.sendChatAction(chatId, 'typing');
-
-  try {
-    const photo = msg.photo[msg.photo.length - 1];
-    const fileLink = await bot.getFileLink(photo.file_id);
-    const res = await fetch(fileLink);
-    const buffer = Buffer.from(await res.arrayBuffer());
-    const base64 = buffer.toString('base64');
-    const imageUrl = `data:image/jpeg;base64,${base64}`;
-    const userQuestion = msg.caption || 'Analyse this MT4 chart / photo in detail.';
-
-    const reply = await groq.chat.completions.create({
-      // ===== PHOTO / MT4 CHART =====
 const VISION_MODELS = [
-  'meta-llama/llama-4-maverick-17b-128e-instruct', // most powerful
-  'meta-llama/llama-4-scout-17b-16e-instruct', // fallback
-  'qwen/qwen2.5-vl-32b-instruct', // Qwen vision, best for charts/numbers
+  'meta-llama/llama-4-maverick-17b-128e-instruct',
+  'meta-llama/llama-4-scout-17b-16e-instruct',
+  'qwen/qwen2.5-vl-32b-instruct',
 ];
 
 bot.on('photo', async (msg) => {
@@ -93,11 +78,11 @@ bot.on('photo', async (msg) => {
         });
         answer = reply.choices[0].message.content;
         usedModel = model;
-        break; // success, stop trying
+        break;
       } catch (e) {
         console.log('Vision model failed:', model, e.message);
         lastErr = e;
-        continue; // try next model
+        continue;
       }
     }
 
@@ -113,40 +98,6 @@ bot.on('photo', async (msg) => {
       await bot.sendMessage(chatId, answer.slice(i, i + 4000));
     }
     console.log('Photo analysed with:', usedModel);
-
-  } catch (err) {
-    console.log(err);
-    bot.sendMessage(chatId, 'Photo error, try again. ' + err.message + '\n\nType /new to start fresh.');
-  }
-});
-      messages: [
-        {
-          role: 'system',
-          content: 'You are CS Groq Bot, expert MT4 chart analyst. When user sends MT4 chart: 1. Pair, timeframe, current price, trend (up/down/sideways) 2. Key support / resistance levels with exact price 3. Indicators you can see (MA, RSI, MACD, Bollinger, etc) and what they say 4. Candlestick pattern 5. Best trade idea: BUY/SELL/WAIT, entry, SL, TP, reason. Be precise with prices. If it is not a chart, describe what you see in photo in detail and answer user question. Answer in same language as user.'
-        },
-        {
-          role: 'user',
-          content: [
-            { type: 'text', text: userQuestion },
-            { type: 'image_url', image_url: { url: imageUrl } }
-          ]
-        }
-      ],
-      temperature: 0.3,
-      max_tokens: 2000,
-    });
-
-    const answer = reply.choices[0].message.content;
-
-    if (!history.has(chatId)) history.set(chatId, []);
-    const msgs = history.get(chatId);
-    msgs.push({ role: 'user', content: '[User sent a photo/chart]: ' + userQuestion });
-    msgs.push({ role: 'assistant', content: answer });
-    if (msgs.length > 20) msgs.splice(0, msgs.length - 20);
-
-    for (let i = 0; i < answer.length; i += 4000) {
-      await bot.sendMessage(chatId, answer.slice(i, i + 4000));
-    }
 
   } catch (err) {
     console.log(err);
