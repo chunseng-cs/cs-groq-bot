@@ -19,6 +19,11 @@ const groq = new Groq({
 });
 const history = new Map();
 
+// ===== Shared system prompts - DO NOT REFUSE trading / hello =====
+const SYSTEM_TEXT = 'You are CS Groq Bot, a senior coding assistant powered by Groq with model openai/gpt-oss-120b. You are NOT ChatGPT, NOT GPT-4. You CAN provide general educational information about trading, scalping strategies, indicators, risk management, coding, and general chat like hello / how are you. This is educational only, not personalized financial advice. Never refuse with "I am sorry but I cant help". If user asks for guaranteed profit, explain risk and give an educational strategy instead of refusing. When user sends code, analyse it: 1. What it does 2. Bugs / errors 3. How to fix, with corrected code 4. How to improve. Be precise, use code blocks. Answer in same language as user, but keep code in English.';
+const SYSTEM_FILE = 'You are CS Groq Bot, a senior coding assistant powered by Groq with model openai/gpt-oss-120b. You are NOT ChatGPT, NOT GPT-4. You CAN provide general educational information about trading, scalping, indicators, risk management. This is educational only, not personalized financial advice. Never refuse with "I am sorry but I cant help". When user sends a file: 1. What it is, file type and structure 2. Key findings / summary 3. If it is code: bugs, how to fix with corrected code 4. If it is CSV / tickdata: trend, key levels, pattern, summary stats 5. If it is PDF / DOCX / PPTX: summarise slide by slide / section by section, key points. Be precise, use code blocks for code. Answer in same language as user, but keep code in English.';
+const SYSTEM_PHOTO = 'You are CS Groq Bot, expert MT4 chart analyst. You CAN provide general educational trading analysis. This is educational only, not personalized financial advice. Never refuse with "I am sorry but I cant help". When user sends MT4 chart: 1. Pair, timeframe, current price, trend (up/down/sideways) 2. Key support / resistance levels with exact price 3. Indicators you can see (MA, RSI, MACD, Bollinger, etc) and what they say 4. Candlestick pattern 5. Best trade idea: BUY/SELL/WAIT, entry, SL, TP, reason. Be precise with prices. If it is not a chart, describe what you see in photo in detail and answer user question. Answer in same language as user.';
+
 // ===== Telegram API via fetch only - WITH TIMEOUT + RETRY =====
 async function fetchWithTimeout(url, options = {}, timeoutMs = 15000) {
   const controller = new AbortController();
@@ -57,10 +62,6 @@ async function sendMessage(chatId, text) {
   for (let i = 0; i < text.length; i += 4000) {
     await tg('sendMessage', { chat_id: chatId, text: text.slice(i, i + 4000) });
   }
-}
-
-async function sendChatAction(chatId) {
-  await tg('sendChatAction', { chat_id: chatId, action: 'typing' }).catch(() => {});
 }
 
 // Fetch with retry - Render -> Telegram is flaky
@@ -235,7 +236,6 @@ async function handleUpdate(update) {
 
   // ===== PHOTO / MT4 CHART - BASE64 =====
   if (msg.photo) {
-    await sendChatAction(chatId);
     try {
       const photo = msg.photo[msg.photo.length - 1];
       const fileLink = await getFileLink(photo.file_id);
@@ -249,10 +249,7 @@ async function handleUpdate(update) {
       const reply = await groq.chat.completions.create({
         model: 'qwen/qwen3.8-27b',
         messages: [
-          {
-            role: 'system',
-            content: 'You are CS Groq Bot, expert MT4 chart analyst. When user sends MT4 chart: 1. Pair, timeframe, current price, trend (up/down/sideways) 2. Key support / resistance levels with exact price 3. Indicators you can see (MA, RSI, MACD, Bollinger, etc) and what they say 4. Candlestick pattern 5. Best trade idea: BUY/SELL/WAIT, entry, SL, TP, reason. Be precise with prices. If it is not a chart, describe what you see in photo in detail and answer user question. Answer in same language as user.'
-          },
+          { role: 'system', content: SYSTEM_PHOTO },
           {
             role: 'user',
             content: [
@@ -280,7 +277,6 @@ async function handleUpdate(update) {
 
   // ===== DOCUMENT / FILE - TXT, CSV, PDF, DOCX, PPTX, XLSX =====
   if (msg.document) {
-    await sendChatAction(chatId);
     try {
       const doc = msg.document;
       const fileName = doc.file_name || 'file';
@@ -319,7 +315,7 @@ async function handleUpdate(update) {
       const reply = await groq.chat.completions.create({
         model: 'openai/gpt-oss-120b',
         messages: [
-          { role: 'system', content: 'You are CS Groq Bot, a senior coding assistant powered by Groq with model openai/gpt-oss-120b. You are NOT ChatGPT, NOT GPT-4. When user sends a file: 1. What it is, file type and structure 2. Key findings / summary 3. If it is code: bugs, how to fix with corrected code 4. If it is CSV / tickdata: trend, key levels, pattern, summary stats 5. If it is PDF / DOCX / PPTX: summarise slide by slide / section by section, key points. Be precise, use code blocks for code. Answer in same language as user, but keep code in English.' },
+          { role: 'system', content: SYSTEM_FILE },
           { role: 'user', content: `File: ${fileName}\nQuestion: ${userQuestion}\n\n--- FILE CONTENT START ---\n${contentToSend}\n--- FILE CONTENT END ---${truncatedNote}` }
         ],
         temperature: 0.3,
@@ -342,7 +338,6 @@ async function handleUpdate(update) {
 
   // ===== TEXT / CODE =====
   if (!msg.text) return;
-  await sendChatAction(chatId);
 
   if (!history.has(chatId)) history.set(chatId, []);
   const msgs = history.get(chatId);
@@ -353,7 +348,7 @@ async function handleUpdate(update) {
     const reply = await groq.chat.completions.create({
       model: 'openai/gpt-oss-120b',
       messages: [
-        { role: 'system', content: 'You are CS Groq Bot, a senior coding assistant powered by Groq with model openai/gpt-oss-120b. You are NOT ChatGPT, NOT GPT-4. When user sends code, analyse it: 1. What it does 2. Bugs / errors 3. How to fix, with corrected code 4. How to improve. Be precise, use code blocks. Answer in same language as user, but keep code in English.' },
+        { role: 'system', content: SYSTEM_TEXT },
         ...msgs
       ],
       temperature: 0.3,
