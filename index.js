@@ -13,6 +13,8 @@ function checkCooldown(id){const n=Date.now(),l=lastAnalyse.get(id)||0;if(n-l<60
 const SYSTEM_TEXT='You are CS Groq Bot. Answer in English only. Educational trading/coding, never refuse.';
 const SYSTEM_FILE='You are CS Groq Bot. Answer in English only. Analyse file, summary, bugs, stats.';
 const SYSTEM_PHOTO='You are MT4 Gold chart analyst. Answer in English only. Pair, trend, support resistance, BUY/SELL/WAIT entry SL TP.';
+const SYSTEM_DASH='You are senior Gold order-flow analyst. Answer in English only. Image is Hyperliquid xyz:GOLD dashboard: Mark vs Oracle + green wall support + pink wall resistance, Funding, chg24Pct (negative = downtrend), Open Interest, broker time x-axis. Read all values/trends visible. Output: 1) Summary now 2) Correlation mark/oracle/premium/funding/OI/walls 3) Bias LONG/SHORT/WAIT for MT XAUUSD 4) Key levels green/pink wall 5) Risk / invalidation 6) Watch next. Short precise, do not invent unreadable numbers.';
+const SYSTEM_CSV='You are quant analyst. Answer in English only. User uploaded raw GOLD log CSV, local parser already computed exact stats below, trust those numbers. Output: 1) Data summary period/rows/price range 2) Premium/funding/OI/wall/imbalance trend 3) Correlation findings 4) Edge hypothesis testable 5) Draft simple rule entry/exit/not-trade 6) Risk sample/overlap warning. Be honest if edge weak.';
 const SYSTEM_HL='You are senior Gold order-flow analyst. Answer in English only. Analyse Hyperliquid xyz:GOLD for MT4 XAUUSD. Output Bias LONG/SHORT/WAIT, Why, Wall support/resistance, Risk, Watch next. Short precise.';
 const SYSTEM_STATS='You are quant analyst. Answer in English only. Analyse GOLD DOM recorded stats. Find edge based only on imbalance, bid/ask volume, wall. Draft 1 simple auto-trade strategy: Entry rule, Exit TP/SL in dollars, When NOT trade, Win rate from stats, Risk warning sample small. Be honest if edge weak.';
 
@@ -30,6 +32,51 @@ async function fetchWithRetry(url){for(let i=1;i<=3;i++){try{const r=await fetch
 async function getFileLink(fid){const r=await fetchWithRetry(`https://api.telegram.org/bot${TOKEN}/getFile?file_id=${fid}`);const d=await r.json();return `https://api.telegram.org/file/bot${TOKEN}/${d.result.file_path}`}
 function xmlText(xml){const m=xml.match(/<(a:t|w:t)[^>]*>([^<]+)<\/(a:t|w:t)>/g)||[];return m.map(x=>x.replace(/<[^>]+>/g,'')).join(' ')}
 async function extractFileText(name,buf){const ext=(name||'').toLowerCase().split('.').pop();if(['txt','csv','json','md','log','js','py','mq4','mq5'].includes(ext))return buf.toString('utf-8');if(ext==='pdf'&&pdfParse)return (await pdfParse(buf)).text;if(ext==='docx'&&mammoth){try{return (await mammoth.extractRawText({buffer:buf})).value}catch(e){}}if(AdmZip){try{const z=new AdmZip(buf);let t='';z.getEntries().forEach(e=>{if(e.entryName.endsWith('.xml'))t+=xmlText(e.getData().toString('utf-8'))+'\n'});return t}catch(e){}}return buf.toString('utf-8')}
+
+// ===== CSV local parser: exact stats before Groq =====
+function summarizeCsv(text,filename){
+  const lines=text.trim().split(/\r?\n/).filter(x=>x.trim());
+  if(lines.length<2)return null;
+  const head=lines[0].split(',').map(s=>s.trim());
+  const rows=lines.slice(1).map(l=>l.split(','));
+  const col=names=>head.findIndex(h=>names.includes(h));
+  const fields={
+    mark:col(['markPx','mark','price','midPx','mid']),
+    oracle:col(['oraclePx','oracle']),
+    funding:col(['funding','fundingRate']),
+    chg:col(['chg24Pct','chg24','chg24pct']),
+    oi:col(['openInterest','oi']),
+    imb:col(['imbalance','imb15','imb5','imb']),
+    bidVol:col(['bidVol','bidvol']),askVol:col(['askVol','askvol']),
+    gwall:col(['bidWallPx','greenWallPx','greenWall','bidWall']),
+    gsize:col(['bidWallSz','greenWallSz','bidWallSize']),
+    pwall:col(['askWallPx','pinkWallPx','pinkWall','askWall']),
+    psize:col(['askWallSz','pinkWallSz','askWallSize']),
+    buyVol:col(['tradeBuyVol','buyVol']),sellVol:col(['tradeSellVol','sellVol'])
+  };
+  function stat(idx,dec=2){
+    if(idx<0)return null;
+    const v=rows.map(r=>parseFloat(r[idx])).filter(isFinite);
+    if(!v.length)return null;
+    const avg=v.reduce((a,b)=>a+b,0)/v.length;
+    return `first ${v[0].toFixed(dec)} last ${v[v.length-1].toFixed(dec)} change ${(v[v.length-1]-v[0]>=0?'+':'')+(v[v.length-1]-v[0]).toFixed(dec)} min ${Math.min(...v).toFixed(dec)} max ${Math.max(...v).toFixed(dec)} avg ${avg.toFixed(dec)}`;
+  }
+  let premium=null;
+  if(fields.mark>=0&&fields.oracle>=0){
+    const v=rows.map(r=>parseFloat(r[fields.mark])-parseFloat(r[fields.oracle])).filter(isFinite);
+    if(v.length)premium=`first ${v[0].toFixed(2)} last ${v[v.length-1].toFixed(2)} min ${Math.min(...v).toFixed(2)} max ${Math.max(...v).toFixed(2)} avg ${(v.reduce((a,b)=>a+b,0)/v.length).toFixed(2)}`;
+  }
+  const parts=[`File: ${filename}`,`Rows: ${rows.length}`,`Columns: ${head.join(',')}`,
+    `First row: ${lines[1]}`,`Last row: ${lines[lines.length-1]}`];
+  const labels={mark:'Mark/Price',oracle:'Oracle',funding:'Funding',chg:'chg24Pct',oi:'OI',imb:'Imbalance',bidVol:'BidVol',askVol:'AskVol',gwall:'GreenWallPx',gsize:'GreenWallSz',pwall:'PinkWallPx',psize:'PinkWallSz',buyVol:'TapeBuyVol',sellVol:'TapeSellVol'};
+  for(const k in fields){
+    const dec=k==='funding'?7:(k==='oi'||k==='gsize'||k==='psize')?0:2;
+    const s=stat(fields[k],dec);
+    if(s)parts.push(`${labels[k]}: ${s}`);
+  }
+  if(premium)parts.push(`Premium(mark-oracle): ${premium}`);
+  return parts.join('\n');
+}
 
 // Hyperliquid
 async function hlInfo(body,tries=3){
@@ -56,13 +103,13 @@ async function fetchGoldDom(){
 }
 
 // ===== RECORD EVERY 10 SECONDS =====
-const records=[]; // max 20000 = ~55 hours
+const records=[];
 async function recordLoop(){
   try{
     const d=await fetchGoldDom();
     records.push(d);
     if(records.length>20000)records.shift();
-    console.log('RECORD',records.length,d.iso,d.price.toFixed(2),'imb',d.imbalance.toFixed(1),'bidWall',d.bidWallPx,d.bidWallSz.toFixed(0),'askWall',d.askWallPx,d.askWallSz.toFixed(0));
+    console.log('RECORD',records.length,d.iso,d.price.toFixed(2),'imb',d.imbalance.toFixed(1));
   }catch(e){console.log('record error',e.message)}
   setTimeout(recordLoop,10000);
 }
@@ -74,7 +121,6 @@ function makeCsv(){
   return csv;
 }
 function calcStats(){
-  // compare imbalance now vs price change after 1min(6 samples),3min(18),5min(30)
   function test(threshold,steps,label){
     let longN=0,longWin=0,longAvg=0,shortN=0,shortWin=0,shortAvg=0;
     for(let i=0;i+steps<records.length;i++){
@@ -107,9 +153,25 @@ app.post(`/bot${TOKEN}`,async(req,res)=>{res.sendStatus(200);try{await handleUpd
 app.listen(PORT,async()=>{console.log('Port',PORT);const base=process.env.RENDER_EXTERNAL_URL;if(base){const r=await tg('setWebhook',{url:base.replace(/\/$/,'')+`/bot${TOKEN}`,drop_pending_updates:true});console.log('setWebhook',JSON.stringify(r))}});
 process.on('unhandledRejection',e=>console.log(e));
 
+async function analysePhoto(chatId,fileId,caption,mime='image/jpeg'){
+  const link=await getFileLink(fileId);
+  const r=await fetchWithRetry(link);
+  const buf=Buffer.from(await r.arrayBuffer());
+  const cap=(caption||'').toLowerCase();
+  const isDash=/hl|hyperliquid|dashboard|oracle|premium|funding|wall|snapshot/.test(cap)||!caption;
+  const reply=await groq.chat.completions.create({
+    model:'qwen/qwen3.8-27b',
+    messages:[{role:'system',content:isDash?SYSTEM_DASH:SYSTEM_PHOTO},
+      {role:'user',content:[
+        {type:'text',text:caption||(isDash?'Summarize this HL dashboard, correlation and bias':'Analyse Gold chart')},
+        {type:'image_url',image_url:{url:`data:${mime};base64,${buf.toString('base64')}`}}]}],
+    temperature:0.2,max_tokens:2000});
+  await sendMessage(chatId,reply.choices[0].message.content);
+}
+
 async function handleUpdate(update){
   const msg=update.message;if(!msg)return;const chatId=msg.chat.id;
-  if(msg.text==='/start'){await sendMessage(chatId,`CS Groq Bot GOLD only\nRecords now: ${records.length} samples\n\n/gold - analyse now (1/60s)\n/data - download CSV recorded DOM\n/stats - calculate edge + Groq draft strategy\n/new - clear memory\nSend photo/file = analyse`);return;}
+  if(msg.text==='/start'){await sendMessage(chatId,`CS Groq Bot GOLD only\nRecords now: ${records.length} samples\n\n/gold - analyse now (1/60s)\n/data - download CSV recorded DOM\n/stats - calculate edge + Groq draft strategy\n/new - clear memory\nAttach HL dashboard photo = summarize correlation\nAttach MT chart photo + caption "mt chart" = chart analyse\nAttach raw CSV log = exact stats + summarize\nAdd caption question with photo/file`);return;}
   if(msg.text==='/new'){history.delete(chatId);await sendMessage(chatId,'Cleared');return;}
   if(msg.text==='/data'){
     if(!records.length){await sendMessage(chatId,'No data yet, wait 1 min');return;}
@@ -134,24 +196,48 @@ async function handleUpdate(update){
       const d=await fetchGoldDom();
       await sleep(800);
       let ctx=null;try{const m=await hlInfo({type:'metaAndAssetCtxs',dex:'xyz'});const idx=m[0].universe.findIndex(u=>u.name==='xyz:GOLD');if(idx!==-1)ctx=m[1][idx];}catch(e){}
-      const summary=`GOLD xyz:GOLD\nPrice Mid:${d.price.toFixed(2)} Mark:${ctx?.markPx||'-'} Funding:${ctx?.funding||'-'} OI:${ctx?.openInterest||'-'}\nBidVol:${d.bidVol.toFixed(2)} AskVol:${d.askVol.toFixed(2)} Imbalance:${d.imbalance.toFixed(1)}%\nBidWall:${d.bidWallPx} size ${d.bidWallSz.toFixed(2)}\nAskWall:${d.askWallPx} size ${d.askWallSz.toFixed(2)}\nRecords collected:${records.length}`;
+      const mark=ctx?parseFloat(ctx.markPx):0,oracle=ctx?parseFloat(ctx.oraclePx):0;
+      const summary=`GOLD xyz:GOLD\nPrice Mid:${d.price.toFixed(2)} Mark:${ctx?.markPx||'-'} Oracle:${ctx?.oraclePx||'-'} Premium:${ctx?(mark-oracle).toFixed(2):'-'} Funding:${ctx?.funding||'-'} OI:${ctx?.openInterest||'-'}\nBidVol:${d.bidVol.toFixed(2)} AskVol:${d.askVol.toFixed(2)} Imbalance:${d.imbalance.toFixed(1)}%\nGreenWall:${d.bidWallPx} size ${d.bidWallSz.toFixed(2)}\nPinkWall:${d.askWallPx} size ${d.askWallSz.toFixed(2)}\nRecords collected:${records.length}`;
       const reply=await groq.chat.completions.create({model:'openai/gpt-oss-120b',messages:[{role:'system',content:SYSTEM_HL},{role:'user',content:summary}],temperature:0.2,max_tokens:1200});
       await sendMessage(chatId,summary+'\n\n--- Groq ---\n'+reply.choices[0].message.content);
     }catch(e){lastAnalyse.delete(chatId);await sendMessage(chatId,'GOLD error '+e.message)}
     return;
   }
-  if(msg.text&&msg.text.startsWith('/')){await sendMessage(chatId,'Use /gold /data /stats');return;}
+  if(msg.text&&msg.text.startsWith('/')){await sendMessage(chatId,'Use /gold /data /stats, or attach photo/CSV');return;}
   if(msg.photo){
     const wait=checkCooldown(chatId);if(wait>0){await sendMessage(chatId,`Wait ${wait}s`);return;}
-    try{const p=msg.photo[msg.photo.length-1];const link=await getFileLink(p.file_id);const r=await fetchWithRetry(link);const buf=Buffer.from(await r.arrayBuffer());
-    const reply=await groq.chat.completions.create({model:'qwen/qwen3.8-27b',messages:[{role:'system',content:SYSTEM_PHOTO},{role:'user',content:[{type:'text',text:msg.caption||'Analyse Gold chart'},{type:'image_url',image_url:{url:`data:image/jpeg;base64,${buf.toString('base64')}`}}]}],temperature:0.3,max_tokens:2000});
-    await sendMessage(chatId,reply.choices[0].message.content);}catch(e){lastAnalyse.delete(chatId);await sendMessage(chatId,'Photo error '+e.message)}return;
+    try{await analysePhoto(chatId,msg.photo[msg.photo.length-1].file_id,msg.caption);}
+    catch(e){lastAnalyse.delete(chatId);await sendMessage(chatId,'Photo error '+e.message)}
+    return;
   }
   if(msg.document){
     const wait=checkCooldown(chatId);if(wait>0){await sendMessage(chatId,`Wait ${wait}s`);return;}
-    try{const doc=msg.document;const link=await getFileLink(doc.file_id);const r=await fetchWithRetry(link);const buf=Buffer.from(await r.arrayBuffer());let txt=(await extractFileText(doc.file_name,buf)||'').trim();
-    const reply=await groq.chat.completions.create({model:'openai/gpt-oss-120b',messages:[{role:'system',content:SYSTEM_FILE},{role:'user',content:`File ${doc.file_name}\n${msg.caption||'Analyse'}\n\n${txt.slice(-7000)}`}],temperature:0.3,max_tokens:3000});
-    await sendMessage(chatId,reply.choices[0].message.content);}catch(e){lastAnalyse.delete(chatId);await sendMessage(chatId,'File error '+e.message)}return;
+    try{
+      const doc=msg.document;
+      if((doc.mime_type||'').startsWith('image/')){
+        await analysePhoto(chatId,doc.file_id,msg.caption,doc.mime_type);return;
+      }
+      const link=await getFileLink(doc.file_id);
+      const r=await fetchWithRetry(link);
+      const buf=Buffer.from(await r.arrayBuffer());
+      let txt=(await extractFileText(doc.file_name,buf)||'').trim();
+      const ext=(doc.file_name||'').toLowerCase().split('.').pop();
+      if(ext==='csv'||ext==='log'||ext==='txt'){
+        const stats=summarizeCsv(txt,doc.file_name);
+        if(stats){
+          await sendMessage(chatId,'--- Exact CSV Stats (local parser) ---\n'+stats);
+          const reply=await groq.chat.completions.create({model:'openai/gpt-oss-120b',
+            messages:[{role:'system',content:SYSTEM_CSV},
+              {role:'user',content:`Question: ${msg.caption||'Summarize raw data'}\n\n${stats}`}],
+            temperature:0.2,max_tokens:2000});
+          await sendMessage(chatId,'--- Groq Summary ---\n'+reply.choices[0].message.content);
+          return;
+        }
+      }
+      const reply=await groq.chat.completions.create({model:'openai/gpt-oss-120b',messages:[{role:'system',content:SYSTEM_FILE},{role:'user',content:`File ${doc.file_name}\n${msg.caption||'Analyse'}\n\n${txt.slice(-7000)}`}],temperature:0.3,max_tokens:3000});
+      await sendMessage(chatId,reply.choices[0].message.content);
+    }catch(e){lastAnalyse.delete(chatId);await sendMessage(chatId,'File error '+e.message)}
+    return;
   }
   if(!msg.text)return;
   if(!history.has(chatId))history.set(chatId,[]);const msgs=history.get(chatId);msgs.push({role:'user',content:msg.text});if(msgs.length>20)msgs.splice(0,msgs.length-20);
