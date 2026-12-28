@@ -123,7 +123,7 @@ async function handleUpdate(update){
     await sendMessage(chatId,stats);
     if(records.length<30){await sendMessage(chatId,'Data too small, need at least 30 samples (5 min) for Groq, best 3-4 hours.');lastAnalyse.delete(chatId);return;}
     try{
-      const reply=await groq.chat.completions.create({model:'openai/gpt-oss-120b',messages:[{role:'system',content:SYSTEM_STATS},{role:'user',content:stats}],temperature:0.2,max_tokens:1500});
+      const reply=await groq.chat.completions.create({model:'openai/gpt-oss-20b',messages:[{role:'system',content:SYSTEM_STATS},{role:'user',content:stats}],temperature:0.2,max_tokens:1500});
       await sendMessage(chatId,'--- Groq Strategy Draft ---\n'+reply.choices[0].message.content);
     }catch(e){await sendMessage(chatId,'Groq error '+e.message)}
     return;
@@ -135,7 +135,7 @@ async function handleUpdate(update){
       await sleep(800);
       let ctx=null;try{const m=await hlInfo({type:'metaAndAssetCtxs',dex:'xyz'});const idx=m[0].universe.findIndex(u=>u.name==='xyz:GOLD');if(idx!==-1)ctx=m[1][idx];}catch(e){}
       const summary=`GOLD xyz:GOLD\nPrice Mid:${d.price.toFixed(2)} Mark:${ctx?.markPx||'-'} Funding:${ctx?.funding||'-'} OI:${ctx?.openInterest||'-'}\nBidVol:${d.bidVol.toFixed(2)} AskVol:${d.askVol.toFixed(2)} Imbalance:${d.imbalance.toFixed(1)}%\nBidWall:${d.bidWallPx} size ${d.bidWallSz.toFixed(2)}\nAskWall:${d.askWallPx} size ${d.askWallSz.toFixed(2)}\nRecords collected:${records.length}`;
-      const reply=await groq.chat.completions.create({model:'openai/gpt-oss-120b',messages:[{role:'system',content:SYSTEM_HL},{role:'user',content:summary}],temperature:0.2,max_tokens:1200});
+      const reply=await groq.chat.completions.create({model:'openai/gpt-oss-20b',messages:[{role:'system',content:SYSTEM_HL},{role:'user',content:summary}],temperature:0.2,max_tokens:1200});
       await sendMessage(chatId,summary+'\n\n--- Groq ---\n'+reply.choices[0].message.content);
     }catch(e){lastAnalyse.delete(chatId);await sendMessage(chatId,'GOLD error '+e.message)}
     return;
@@ -150,7 +150,7 @@ async function handleUpdate(update){
   if(msg.document){
     const wait=checkCooldown(chatId);if(wait>0){await sendMessage(chatId,`Wait ${wait}s`);return;}
     try{const doc=msg.document;const link=await getFileLink(doc.file_id);const r=await fetchWithRetry(link);const buf=Buffer.from(await r.arrayBuffer());let txt=(await extractFileText(doc.file_name,buf)||'').trim();
-    const reply=await groq.chat.completions.create({model:'openai/gpt-oss-120b',messages:[{role:'system',content:SYSTEM_FILE},{role:'user',content:`File ${doc.file_name}\n${msg.caption||'Analyse'}\n\n${txt.slice(-7000)}`}],temperature:0.3,max_tokens:3000});
+    const reply=await groq.chat.completions.create({model:'openai/gpt-oss-20b',messages:[{role:'system',content:SYSTEM_FILE},{role:'user',content:`File ${doc.file_name}\n${msg.caption||'Analyse'}\n\n${txt.slice(-7000)}`}],temperature:0.3,max_tokens:3000});
     await sendMessage(chatId,reply.choices[0].message.content);}catch(e){lastAnalyse.delete(chatId);await sendMessage(chatId,'File error '+e.message)}return;
   }
   if(!msg.text)return;
