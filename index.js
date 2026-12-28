@@ -13,9 +13,10 @@ function checkCooldown(id){const n=Date.now(),l=lastAnalyse.get(id)||0;if(n-l<60
 const SYSTEM_TEXT='You are CS Groq Bot. Answer in English only. Educational trading/coding, never refuse.';
 const SYSTEM_FILE='You are CS Groq Bot. Answer in English only. Analyse file, summary, bugs, stats.';
 const SYSTEM_PHOTO='You are MT4 Gold chart analyst. Answer in English only. Pair, trend, support resistance, BUY/SELL/WAIT entry SL TP.';
-const SYSTEM_DASH='You are senior Gold order-flow analyst. Answer in English only. Image is Hyperliquid xyz:GOLD dashboard: Mark vs Oracle + green wall support + pink wall resistance, Funding, chg24Pct (negative = downtrend), Open Interest, broker time x-axis. HARD RULES: 1) Copy Mark, Oracle, Premium, Mid, Green wall price/size/dist, Pink wall price/size/dist, chg24Pct, Funding, OI EXACTLY from header text lines at top of image. Never estimate these from chart axis. If header unreadable say unreadable, do not invent. 2) Positive funding means LONGS pay SHORTS, longs crowded. Negative funding means SHORTS pay LONGS. Copy funding exactly, do not move decimal. 3) Wall size below 50 = weak/thin wall, breakout easy, do not call strong/critical support or resistance. Wall size 50-100 = medium. Above 100 = strong. 4) Separate early period vs last 15 minutes: if OI flat recently say no new accumulation, do not claim accumulation from earlier OI move. 5) Premium positive = mark above oracle, HL longs chasing/defending. Premium widening + funding rising + OI flat = existing longs defending, squeeze/exhaustion risk both ways. 6) chg24Pct delta since start positive means less negative, still downtrend if chg24Pct itself negative. Output: 1) Summary now with exact header values 2) Correlation mark/oracle/premium/funding/OI/walls 3) Bias LONG/SHORT/WAIT for MT XAUUSD 4) Key levels green/pink wall with size strength weak/medium/strong 5) Risk / invalidation 6) Watch next. Short precise.';
+const SYSTEM_DASH='You are senior Gold order-flow analyst. Answer in English only. Image is Hyperliquid xyz:GOLD dashboard: Mark vs Oracle + green wall support + pink wall resistance, Funding, chg24Pct (negative = downtrend), Open Interest, broker time x-axis. HARD RULES: 1) Copy Mark, Oracle, Premium, Mid, Green wall price/size/dist, Pink wall price/size/dist, BidVol15, AskVol15, imb15, chg24Pct, Funding, OI EXACTLY from header text lines at top of image. Never estimate these from chart axis. If header unreadable say unreadable, do not invent. 2) Positive funding means LONGS pay SHORTS, longs crowded. Negative funding means SHORTS pay LONGS. Copy funding exactly, do not move decimal. 3) Wall size below 50 = weak/thin wall, breakout easy, do not call strong/critical support or resistance. Wall size 50-100 = medium. Above 100 = strong. 4) BidVol15 above AskVol15 = BID REGIME, below = ASK REGIME, total below 300 = THIN BOOK imb unreliable. 5) Separate early period vs last 15 minutes: if OI flat recently say no new accumulation, do not claim accumulation from earlier OI move. 6) Premium positive = mark above oracle, HL longs chasing/defending. Premium widening + funding rising + OI flat = existing longs defending, squeeze/exhaustion risk both ways. 7) chg24Pct delta since start positive means less negative, still downtrend if chg24Pct itself negative. 8) Broker 00:00-01:00 market break: makers withdraw, thin book, premium/funding unreliable, bias WAIT. Output: 1) Summary now with exact header values 2) Correlation price/regime/funding/OI/walls 3) Bias LONG/SHORT/WAIT for MT XAUUSD 4) Key levels green/pink wall with size strength weak/medium/strong 5) Risk / invalidation 6) Watch next. Short precise.';
+const SYSTEM_PRO='You are senior Gold order-flow analyst. Answer in English only. Below is vision model summary of HL xyz:GOLD dashboard, may contain errors. Audit logic: positive funding = longs pay shorts crowded, negative = shorts pay longs. Wall size below 50 weak, 50-100 medium, above 100 strong, never call weak wall strong. BidVol15+AskVol15 below 300 = thin book, imb15 unreliable, bias WAIT. OI flat = no new accumulation. Premium positive + funding rising + OI flat = existing longs defending, exhaustion risk. chg24Pct negative = downtrend even if delta positive. Broker 00:00-01:00 market break = WAIT. If vision summary contradicts these rules, correct it explicitly in one line. Output SHORT pro summary max 12 lines: Bias LONG/SHORT/WAIT, Why 3 bullets, Key levels, Invalidation, Watch next. No repeat full numbers.';
 const SYSTEM_CSV='You are quant analyst. Answer in English only. User uploaded raw GOLD log CSV, local parser already computed exact stats below, trust those numbers. Compare full period vs recent last-25% segment. Positive funding = longs pay shorts. Wall size below 50 weak, 50-100 medium, above 100 strong. Output: 1) Data summary period/rows/price range 2) Premium/funding/OI/wall/imbalance trend full vs recent 3) Correlation findings 4) Edge hypothesis testable 5) Draft simple rule entry/exit/not-trade 6) Risk sample/overlap warning. Be honest if edge weak.';
-const SYSTEM_HL='You are senior Gold order-flow analyst. Answer in English only. Analyse Hyperliquid xyz:GOLD for MT4 XAUUSD. Positive funding = longs pay shorts. Wall size below 50 weak, above 100 strong. Output Bias LONG/SHORT/WAIT, Why, Wall support/resistance, Risk, Watch next. Short precise.';
+const SYSTEM_HL='You are senior Gold order-flow analyst. Answer in English only. Analyse Hyperliquid xyz:GOLD for MT4 XAUUSD. Positive funding = longs pay shorts. Wall size below 50 weak, above 100 strong. BidVol+AskVol below 300 thin book WAIT. Output Bias LONG/SHORT/WAIT, Why, Wall support/resistance, Risk, Watch next. Short precise.';
 const SYSTEM_STATS='You are quant analyst. Answer in English only. Analyse GOLD DOM recorded stats. Find edge based only on imbalance, bid/ask volume, wall. Draft 1 simple auto-trade strategy: Entry rule, Exit TP/SL in dollars, When NOT trade, Win rate from stats, Risk warning sample small. Be honest if edge weak.';
 
 async function fetchWithTimeout(url,options={},ms=15000){const c=new AbortController();const t=setTimeout(()=>c.abort(),ms);try{return await fetch(url,{...options,signal:c.signal})}finally{clearTimeout(t)}}
@@ -47,7 +48,7 @@ function summarizeCsv(text,filename){
     chg:col(['chg24Pct','chg24','chg24pct']),
     oi:col(['openInterest','oi']),
     imb:col(['imbalance','imb15','imb5','imb']),
-    bidVol:col(['bidVol','bidvol']),askVol:col(['askVol','askvol']),
+    bidVol:col(['bidVol15','bidVol','bidvol']),askVol:col(['askVol15','askVol','askvol']),
     gwall:col(['bidWallPx','greenWallPx','greenWall','bidWall']),
     gsize:col(['bidWallSz','greenWallSz','bidWallSize']),
     pwall:col(['askWallPx','pinkWallPx','pinkWall','askWall']),
@@ -67,18 +68,18 @@ function summarizeCsv(text,filename){
     if(!v.length)return null;
     return `first ${v[0].toFixed(2)} last ${v[v.length-1].toFixed(2)} min ${Math.min(...v).toFixed(2)} max ${Math.max(...v).toFixed(2)} avg ${(v.reduce((a,b)=>a+b,0)/v.length).toFixed(2)}`;
   }
-  const labels={mark:'Mark/Price',oracle:'Oracle',funding:'Funding',chg:'chg24Pct',oi:'OI',imb:'Imbalance',bidVol:'BidVol',askVol:'AskVol',gwall:'GreenWallPx',gsize:'GreenWallSz',pwall:'PinkWallPx',psize:'PinkWallSz',buyVol:'TapeBuyVol',sellVol:'TapeSellVol'};
+  const labels={mark:'Mark/Price',oracle:'Oracle',funding:'Funding',chg:'chg24Pct',oi:'OI',imb:'Imbalance',bidVol:'BidVol15',askVol:'AskVol15',gwall:'GreenWallPx',gsize:'GreenWallSz',pwall:'PinkWallPx',psize:'PinkWallSz',buyVol:'TapeBuyVol',sellVol:'TapeSellVol'};
   const parts=[`File: ${filename}`,`Rows: ${rows.length} (recent segment last ${recent.length} rows)`,`Columns: ${head.join(',')}`,
     `First row: ${lines[1]}`,`Last row: ${lines[lines.length-1]}`,'','FULL PERIOD:'];
   for(const k in fields){
-    const dec=k==='funding'?7:(k==='oi'||k==='gsize'||k==='psize')?0:2;
+    const dec=k==='funding'?7:(k==='oi'||k==='gsize'||k==='psize'||k==='bidVol'||k==='askVol')?0:2;
     const s=stat(rows,fields[k],dec);
     if(s)parts.push(`${labels[k]}: ${s}`);
   }
   if(premiumStat(rows))parts.push(`Premium(mark-oracle): ${premiumStat(rows)}`);
   parts.push('','RECENT LAST-25%:');
-  for(const k of ['mark','oracle','funding','chg','oi','imb','gwall','gsize','pwall','psize']){
-    const dec=k==='funding'?7:(k==='oi'||k==='gsize'||k==='psize')?0:2;
+  for(const k of ['mark','oracle','funding','chg','oi','imb','bidVol','askVol','gwall','gsize','pwall','psize']){
+    const dec=k==='funding'?7:(k==='oi'||k==='gsize'||k==='psize'||k==='bidVol'||k==='askVol')?0:2;
     const s=stat(recent,fields[k],dec);
     if(s)parts.push(`${labels[k]}: ${s}`);
   }
@@ -122,7 +123,7 @@ async function recordLoop(){
 setTimeout(recordLoop,3000);
 
 function makeCsv(){
-  let csv='time_iso,timestamp,price,bestBid,bestAsk,bidVol,askVol,imbalance,bidWallPx,bidWallSz,askWallPx,askWallSz\n';
+  let csv='time_iso,timestamp,price,bestBid,bestAsk,bidVol15,askVol15,imbalance,bidWallPx,bidWallSz,askWallPx,askWallSz\n';
   for(const r of records)csv+=`${r.iso},${r.time},${r.price},${r.bestBid},${r.bestAsk},${r.bidVol.toFixed(2)},${r.askVol.toFixed(2)},${r.imbalance.toFixed(2)},${r.bidWallPx},${r.bidWallSz},${r.askWallPx},${r.askWallSz}\n`;
   return csv;
 }
@@ -166,7 +167,7 @@ async function analysePhoto(chatId,fileId,caption,mime='image/jpeg'){
   const cap=(caption||'').toLowerCase();
   const isDash=/hl|hyperliquid|dashboard|oracle|premium|funding|wall|snapshot/.test(cap)||!caption;
   const userText=(caption||(isDash?'Summarize this HL dashboard, correlation and bias':'Analyse Gold chart'))
-    +(isDash?'\nReminder: copy header values exactly, wall size below 50 is weak, positive funding longs pay shorts.':'');
+    +(isDash?'\nReminder: copy header values exactly, wall size below 50 is weak, positive funding longs pay shorts, bid+ask vol below 300 thin book.':'');
   const reply=await groq.chat.completions.create({
     model:'qwen/qwen3.8-27b',
     messages:[{role:'system',content:isDash?SYSTEM_DASH:SYSTEM_PHOTO},
@@ -174,12 +175,22 @@ async function analysePhoto(chatId,fileId,caption,mime='image/jpeg'){
         {type:'text',text:userText},
         {type:'image_url',image_url:{url:`data:${mime};base64,${buf.toString('base64')}`}}]}],
     temperature:0.1,max_tokens:2000});
-  await sendMessage(chatId,reply.choices[0].message.content);
+  const qwenText=reply.choices[0].message.content;
+  await sendMessage(chatId,'--- Qwen Vision ---\n'+qwenText);
+  if(!isDash)return;
+  try{
+    const pro=await groq.chat.completions.create({
+      model:'openai/gpt-oss-120b',
+      messages:[{role:'system',content:SYSTEM_PRO},
+        {role:'user',content:qwenText}],
+      temperature:0.2,max_tokens:800});
+    await sendMessage(chatId,'--- 120b Pro Summary ---\n'+pro.choices[0].message.content);
+  }catch(e){await sendMessage(chatId,'120b error '+e.message)}
 }
 
 async function handleUpdate(update){
   const msg=update.message;if(!msg)return;const chatId=msg.chat.id;
-  if(msg.text==='/start'){await sendMessage(chatId,`CS Groq Bot GOLD only\nRecords now: ${records.length} samples\n\n/gold - analyse now (1/60s)\n/data - download CSV recorded DOM\n/stats - calculate edge + Groq draft strategy\n/new - clear memory\nAttach HL dashboard photo = summarize correlation\nAttach MT chart photo + caption "mt chart" = chart analyse\nAttach raw CSV log = exact stats + summarize\nAdd caption question with photo/file`);return;}
+  if(msg.text==='/start'){await sendMessage(chatId,`CS Groq Bot GOLD only\nRecords now: ${records.length} samples\n\n/gold - analyse now (1/60s)\n/data - download CSV recorded DOM\n/stats - calculate edge + Groq draft strategy\n/new - clear memory\nAttach HL dashboard photo = Qwen vision + 120b pro summary\nAttach MT chart photo + caption "mt chart" = chart analyse\nAttach raw CSV log = exact stats + summarize\nAdd caption question with photo/file`);return;}
   if(msg.text==='/new'){history.delete(chatId);await sendMessage(chatId,'Cleared');return;}
   if(msg.text==='/data'){
     if(!records.length){await sendMessage(chatId,'No data yet, wait 1 min');return;}
@@ -205,7 +216,7 @@ async function handleUpdate(update){
       await sleep(800);
       let ctx=null;try{const m=await hlInfo({type:'metaAndAssetCtxs',dex:'xyz'});const idx=m[0].universe.findIndex(u=>u.name==='xyz:GOLD');if(idx!==-1)ctx=m[1][idx];}catch(e){}
       const mark=ctx?parseFloat(ctx.markPx):0,oracle=ctx?parseFloat(ctx.oraclePx):0;
-      const summary=`GOLD xyz:GOLD\nPrice Mid:${d.price.toFixed(2)} Mark:${ctx?.markPx||'-'} Oracle:${ctx?.oraclePx||'-'} Premium:${ctx?(mark-oracle).toFixed(2):'-'} Funding:${ctx?.funding||'-'} OI:${ctx?.openInterest||'-'}\nBidVol:${d.bidVol.toFixed(2)} AskVol:${d.askVol.toFixed(2)} Imbalance:${d.imbalance.toFixed(1)}%\nGreenWall:${d.bidWallPx} size ${d.bidWallSz.toFixed(2)}\nPinkWall:${d.askWallPx} size ${d.askWallSz.toFixed(2)}\nRecords collected:${records.length}`;
+      const summary=`GOLD xyz:GOLD\nPrice Mid:${d.price.toFixed(2)} Mark:${ctx?.markPx||'-'} Oracle:${ctx?.oraclePx||'-'} Premium:${ctx?(mark-oracle).toFixed(2):'-'} Funding:${ctx?.funding||'-'} OI:${ctx?.openInterest||'-'}\nBidVol15:${d.bidVol.toFixed(2)} AskVol15:${d.askVol.toFixed(2)} Imbalance:${d.imbalance.toFixed(1)}%\nGreenWall:${d.bidWallPx} size ${d.bidWallSz.toFixed(2)}\nPinkWall:${d.askWallPx} size ${d.askWallSz.toFixed(2)}\nRecords collected:${records.length}`;
       const reply=await groq.chat.completions.create({model:'openai/gpt-oss-120b',messages:[{role:'system',content:SYSTEM_HL},{role:'user',content:summary}],temperature:0.2,max_tokens:1200});
       await sendMessage(chatId,summary+'\n\n--- Groq ---\n'+reply.choices[0].message.content);
     }catch(e){lastAnalyse.delete(chatId);await sendMessage(chatId,'GOLD error '+e.message)}
